@@ -1,0 +1,26 @@
+[
+  {
+    "repository": "headshot2017/teeware-mod",
+    "commit": "9ad12dcb34edb83fbbb850708595e323a18631f1",
+    "files": [
+      "src/game/server/faketee.cpp"
+    ],
+    "license": "teeware/license.txt"
+  },
+  {
+    "repository": "LordSk/teeworlds",
+    "commit": "b4bee4c6f5255d19722fa39d4917f2983695e009",
+    "files": [
+      "src/game/server/gamemodes/zomb.cpp"
+    ],
+    "license": "zombie-survival/license.txt"
+  },
+  {
+    "repository": "fokkonaut/F-DDrace",
+    "commit": "ed48e1f53f29b3a6a31b645d0f2df91bb9ee4b5d",
+    "files": [
+      "src/game/server/entities/dummy/dummybase.cpp"
+    ],
+    "license": "ddrace-recovery/license.txt"
+  }
+]

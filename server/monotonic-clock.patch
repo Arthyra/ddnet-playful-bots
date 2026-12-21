@@ -1,0 +1,17 @@
+--- a/src/base/system.c
++++ b/src/base/system.c
+@@ -674,9 +674,11 @@
+ 		new_tick = 0;
+ 
+ #if defined(CONF_FAMILY_UNIX)
+-	struct timeval val;
+-	gettimeofday(&val, NULL);
+-	last = (int64)val.tv_sec*(int64)1000000+(int64)val.tv_usec;
++	// Use elapsed time for game ticks. Wall clock corrections must not
++	// fast-forward the server through a backlog of unplayed inputs.
++	struct timespec val;
++	clock_gettime(CLOCK_MONOTONIC, &val);
++	last = (int64)val.tv_sec*(int64)1000000+(int64)val.tv_nsec/1000;
+ 	return last;
+ #elif defined(CONF_FAMILY_WINDOWS)
+ 	{

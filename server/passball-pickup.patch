@@ -1,0 +1,14 @@
+--- a/src/game/server/entities/projectile.cpp
++++ b/src/game/server/entities/projectile.cpp
+@@ -117,6 +117,11 @@
+ 
+ void CProjectile::Tick()
+ {
++	// PassBall counts and retires its balls after the world tick.
++	// Do not give one back to a player before deferred removal.
++	if(m_FootMode == 1 && m_MarkedForDestroy)
++		return;
++
+ 	CGameControllerWarioWare* controller = ((CGameControllerWarioWare*)GameServer()->m_pController);
+ 
+ 	if (m_FootMode && m_Type == WEAPON_GRENADE) // taken from teefoot mod

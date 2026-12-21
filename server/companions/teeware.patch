@@ -1,0 +1,450 @@
+--- a/src/engine/server/server.h
++++ b/src/engine/server/server.h
+@@ -148,4 +148,6 @@
+ 
+ 	CClient m_aClients[MAX_CLIENTS];
++	// In-world seats have no network state and never enter server listings.
++	bool m_aCompanion[MAX_CLIENTS];
+ 	int IdMap[MAX_CLIENTS * VANILLA_MAX_CLIENTS];
+ 
+--- a/src/engine/server/server.cpp
++++ b/src/engine/server/server.cpp
+@@ -341,5 +341,5 @@
+ 	for(int i = 0; i < MAX_CLIENTS; i++)
+ 	{
+-		if(i != ClientID && m_aClients[i].m_State >= CClient::STATE_READY)
++		if(i != ClientID && (m_aClients[i].m_State >= CClient::STATE_READY || m_aCompanion[i]))
+ 		{
+ 			if(str_utf8_comp_names(aTrimmedName, m_aClients[i].m_aName) == 0)
+@@ -362,5 +362,5 @@
+ void CServer::SetClientName(int ClientID, const char *pName)
+ {
+-	if(ClientID < 0 || ClientID >= MAX_CLIENTS || (m_aClients[ClientID].m_State < CClient::STATE_READY and ClientID < MAX_CLIENTS-1))
++	if(ClientID < 0 || ClientID >= MAX_CLIENTS || (m_aClients[ClientID].m_State < CClient::STATE_READY and ClientID < MAX_CLIENTS-1 and !m_aCompanion[ClientID]))
+ 		return;
+ 
+@@ -445,4 +445,5 @@
+ 	for(int i = 0; i < MAX_CLIENTS; i++)
+ 	{
++		m_aCompanion[i] = false;
+ 		m_aClients[i].m_State = CClient::STATE_EMPTY;
+ 		m_aClients[i].m_aName[0] = 0;
+@@ -476,4 +477,11 @@
+ 	dbg_assert(ClientID >= 0 && ClientID < MAX_CLIENTS, "client_id is not valid");
+ 	dbg_assert(pInfo != 0, "info can not be null");
++	if(m_aCompanion[ClientID])
++	{
++		pInfo->m_pName = m_aClients[ClientID].m_aName;
++		pInfo->m_Latency = 0;
++		pInfo->m_ClientVersion = VERSION_DDNET_OLD;
++		return 1;
++	}
+ 
+ 	if(m_aClients[ClientID].m_State == CClient::STATE_INGAME)
+@@ -498,4 +506,6 @@
+ const char *CServer::ClientName(int ClientID)
+ {
++	if(ClientID >= 0 && ClientID < MAX_CLIENTS && m_aCompanion[ClientID])
++		return m_aClients[ClientID].m_aName;
+ 	if((ClientID < 0 || ClientID >= MAX_CLIENTS || (m_aClients[ClientID].m_State == CServer::CClient::STATE_EMPTY and ClientID < MAX_CLIENTS-1)))
+ 		return "(invalid)";
+@@ -529,5 +539,5 @@
+ bool CServer::ClientIngame(int ClientID)
+ {
+-	return ClientID >= 0 && ClientID < MAX_CLIENTS && (m_aClients[ClientID].m_State == CServer::CClient::STATE_INGAME or ClientID >= MAX_CLIENTS-1);
++	return ClientID >= 0 && ClientID < MAX_CLIENTS && (m_aClients[ClientID].m_State == CServer::CClient::STATE_INGAME or ClientID >= MAX_CLIENTS-1 or m_aCompanion[ClientID]);
+ }
+ 
+@@ -574,4 +584,6 @@
+ int CServer::SendMsgEx(CMsgPacker *pMsg, int Flags, int ClientID, bool System)
+ {
++	if(ClientID >= 0 && ClientID < MAX_CLIENTS && m_aCompanion[ClientID])
++		return 0;
+ 	CNetChunk Packet;
+ 	if(!pMsg)
+--- a/src/game/server/gamecontext.h
++++ b/src/game/server/gamecontext.h
+@@ -134,4 +134,5 @@
+ 	CEventHandler m_Events;
+ 	CPlayer *m_apPlayers[MAX_CLIENTS];
++	class CRoomCompanions *m_pCompanions;
+ 
+ 	IGameController *m_pController;
+@@ -201,4 +202,5 @@
+ 	void SendChat(int ClientID, int Team, const char *pText, int SpamProtectionClientID = -1);
+ 	void SendEmoticon(int ClientID, int Emoticon);
++	void PlayerEmoticon(int ClientID, int Emoticon);
+ 	void SendWeaponPickup(int ClientID, int Weapon);
+ 	void SendBroadcast(const char *pText, int ClientID);
+--- a/src/game/server/gamecontext.cpp
++++ b/src/game/server/gamecontext.cpp
+@@ -12,4 +12,5 @@
+ #include <engine/storage.h>
+ #include "gamecontext.h"
++#include "room_companions.h"
+ #include <game/version.h>
+ #include <game/collision.h>
+@@ -53,4 +54,5 @@
+ 
+ 	m_pController = 0;
++	m_pCompanions = 0;
+ 	m_VoteCloseTime = 0;
+ 	m_pVoteOptionFirst = 0;
+@@ -251,4 +253,6 @@
+ void CGameContext::CreateSoundGlobal(int Sound, int Target)
+ {
++	if(m_pCompanions && Sound == SOUND_CTF_CAPTURE)
++		m_pCompanions->Capture(Target);
+ 	if (Sound < 0)
+ 		return;
+@@ -382,4 +386,53 @@
+ }
+ 
++// Only accepted player gestures change the eyes or invite a reply.
++// Game effects (such as seasonal ghosts) still use SendEmoticon.
++void CGameContext::PlayerEmoticon(int ClientID, int Emoticon)
++{
++	CPlayer *pPlayer = m_apPlayers[ClientID];
++	pPlayer->m_LastEmote = Server()->Tick();
++
++	if(m_pCompanions)
++		m_pCompanions->Emote(ClientID, Emoticon);
++	SendEmoticon(ClientID, Emoticon);
++	CCharacter *pChr = pPlayer->GetCharacter();
++	if(pChr && g_Config.m_SvEmotionalTees && pPlayer->m_EyeEmote)
++	{
++		switch(Emoticon)
++		{
++		case EMOTICON_EXCLAMATION:
++		case EMOTICON_GHOST:
++		case EMOTICON_QUESTION:
++		case EMOTICON_WTF:
++			pChr->SetEmoteType(EMOTE_SURPRISE);
++			break;
++		case EMOTICON_DOTDOT:
++		case EMOTICON_DROP:
++		case EMOTICON_ZZZ:
++			pChr->SetEmoteType(EMOTE_BLINK);
++			break;
++		case EMOTICON_EYES:
++		case EMOTICON_HEARTS:
++		case EMOTICON_MUSIC:
++			pChr->SetEmoteType(EMOTE_HAPPY);
++			break;
++		case EMOTICON_OOP:
++		case EMOTICON_SORRY:
++		case EMOTICON_SUSHI:
++			pChr->SetEmoteType(EMOTE_PAIN);
++			break;
++		case EMOTICON_DEVILTEE:
++		case EMOTICON_SPLATTEE:
++		case EMOTICON_ZOMG:
++			pChr->SetEmoteType(EMOTE_ANGRY);
++			break;
++		default:
++			pChr->SetEmoteType(EMOTE_NORMAL);
++			break;
++		}
++		pChr->SetEmoteStop(Server()->Tick() + 2 * Server()->TickSpeed());
++	}
++}
++
+ void CGameContext::SendEmoticon(int ClientID, int Emoticon)
+ {
+@@ -400,4 +453,6 @@
+ void CGameContext::SendBroadcast(const char *pText, int ClientID)
+ {
++	if(m_pCompanions)
++		m_pCompanions->Broadcast(ClientID, pText);
+ 	CNetMsg_Sv_Broadcast Msg;
+ 	Msg.m_pMessage = pText;
+@@ -607,4 +662,6 @@
+ 	// copy tuning
+ 	m_World.m_Core.m_Tuning[0] = m_Tuning;
++	if(m_pCompanions)
++		m_pCompanions->BeforeTick();
+ 	m_World.Tick();
+ 
+@@ -651,5 +708,5 @@
+ 				char aaBuf[MAX_CLIENTS][NETADDR_MAXSTRSIZE] = {{0}};
+ 				for(int i = 0; i < MAX_CLIENTS; i++)
+-					if(m_apPlayers[i] and i < MAX_CLIENTS-1)
++					if(m_apPlayers[i] and i < MAX_CLIENTS-1 and !((CServer *)Server())->m_aCompanion[i])
+ 					{
+ 						Online++;
+@@ -660,5 +717,5 @@
+ 				{
+ 					//if(!m_apPlayers[i] || m_apPlayers[i]->GetTeam() == TEAM_SPECTATORS || aVoteChecked[i])	// don't count in votes by spectators
+-					if(!m_apPlayers[i] || i >= MAX_CLIENTS-1 ||
++					if(!m_apPlayers[i] || i >= MAX_CLIENTS-1 || ((CServer *)Server())->m_aCompanion[i] ||
+ 							(g_Config.m_SvSpectatorVotes == 0 &&
+ 									m_apPlayers[i]->GetTeam() == TEAM_SPECTATORS) ||
+@@ -680,5 +737,5 @@
+ 					for(int j = i+1; j < MAX_CLIENTS; ++j)
+ 					{
+-						if(!m_apPlayers[j] || aVoteChecked[j] || str_comp(aaBuf[j], aaBuf[i]))
++						if(!m_apPlayers[j] || j >= MAX_CLIENTS-1 || ((CServer *)Server())->m_aCompanion[j] || aVoteChecked[j] || str_comp(aaBuf[j], aaBuf[i]))
+ 							continue;
+ 
+@@ -817,4 +874,9 @@
+ 	//m_apPlayers[MAX_CLIENTS-1]->OnPredictedInput(&BotInput);
+ 	m_apPlayers[MAX_CLIENTS-1]->OnDirectInput(&BotInput);
++
++	// The ninja can end the microgame early in OnBotInput. Observe
++	// that transition before any seats can rotate on the next tick.
++	if(m_pCompanions)
++		m_pCompanions->AfterTick();
+ }
+ 
+@@ -1086,4 +1148,7 @@
+ 	delete m_apPlayers[ClientID];
+ 	m_apPlayers[ClientID] = 0;
++	// Disconnecting a live tee emits a final death. Clear it too.
++	if(m_pCompanions)
++		m_pCompanions->Forget(ClientID);
+ 
+ 	//(void)m_pController->CheckTeamBalance();
+@@ -1154,4 +1219,6 @@
+ 			if(pEnd != 0)
+ 				*(const_cast<char *>(pEnd)) = 0;
++			if(m_pCompanions && m_pCompanions->FilterPromotion(ClientID, pMsg->m_pMessage))
++				return;
+ 
+ 			// drop empty and autocreated spam messages (more than 32 characters per second)
+@@ -1378,5 +1445,5 @@
+ 					int PlayerNum = 0;
+ 					for(int i = 0; i < MAX_CLIENTS; ++i)
+-						if(m_apPlayers[i] && m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS)
++						if(m_apPlayers[i] && i < MAX_CLIENTS-1 && !((CServer *)Server())->m_aCompanion[i] && m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS)
+ 							++PlayerNum;
+ 
+@@ -1401,5 +1466,5 @@
+ 					return;
+ 				}
+-				if (!Server()->ReverseTranslate(KickID, ClientID))
++				if (!Server()->ReverseTranslate(KickID, ClientID) || KickID < 0 || KickID >= MAX_CLIENTS-1 || !m_apPlayers[KickID] || ((CServer *)Server())->m_aCompanion[KickID])
+ 				{
+ 					return;
+@@ -1458,5 +1523,5 @@
+ 					return;
+ 				}
+-				if (!Server()->ReverseTranslate(SpectateID, ClientID))
++				if (!Server()->ReverseTranslate(SpectateID, ClientID) || SpectateID < 0 || SpectateID >= MAX_CLIENTS-1 || !m_apPlayers[SpectateID] || ((CServer *)Server())->m_aCompanion[SpectateID])
+ 				{
+ 					return;
+@@ -1694,5 +1759,7 @@
+ 				return;
+ 			}
++			if(m_pCompanions && m_pCompanions->FilterClan(ClientID, pMsg->m_pClan))
++				return;
+ 			pPlayer->m_LastChangeInfo = Server()->Tick();
+ 
+ 			// set infos
+@@ -1724,44 +1791,5 @@
+ 				return;
+ 
+-			pPlayer->m_LastEmote = Server()->Tick();
+-
+-			SendEmoticon(ClientID, pMsg->m_Emoticon);
+-			CCharacter* pChr = pPlayer->GetCharacter();
+-			if(pChr && g_Config.m_SvEmotionalTees && pPlayer->m_EyeEmote)
+-			{
+-				switch(pMsg->m_Emoticon)
+-				{
+-				case EMOTICON_EXCLAMATION:
+-				case EMOTICON_GHOST:
+-				case EMOTICON_QUESTION:
+-				case EMOTICON_WTF:
+-						pChr->SetEmoteType(EMOTE_SURPRISE);
+-						break;
+-				case EMOTICON_DOTDOT:
+-				case EMOTICON_DROP:
+-				case EMOTICON_ZZZ:
+-						pChr->SetEmoteType(EMOTE_BLINK);
+-						break;
+-				case EMOTICON_EYES:
+-				case EMOTICON_HEARTS:
+-				case EMOTICON_MUSIC:
+-						pChr->SetEmoteType(EMOTE_HAPPY);
+-						break;
+-				case EMOTICON_OOP:
+-				case EMOTICON_SORRY:
+-				case EMOTICON_SUSHI:
+-						pChr->SetEmoteType(EMOTE_PAIN);
+-						break;
+-				case EMOTICON_DEVILTEE:
+-				case EMOTICON_SPLATTEE:
+-				case EMOTICON_ZOMG:
+-						pChr->SetEmoteType(EMOTE_ANGRY);
+-						break;
+-					default:
+-						pChr->SetEmoteType(EMOTE_NORMAL);
+-						break;
+-				}
+-				pChr->SetEmoteStop(Server()->Tick() + 2 * Server()->TickSpeed());
+-			}
++			PlayerEmoticon(ClientID, pMsg->m_Emoticon);
+ 		}
+ 		else if (MsgID == NETMSGTYPE_CL_KILL && !m_World.m_Paused)
+@@ -1810,5 +1838,7 @@
+ 			return;
+ 		}
++		if(m_pCompanions && m_pCompanions->FilterClan(ClientID, pMsg->m_pClan))
++			return;
+ 		pPlayer->m_LastChangeInfo = Server()->Tick();
+ 
+ 		// set start infos
+@@ -2808,4 +2838,5 @@
+ 	str_copy(m_apPlayers[MAX_CLIENTS-1]->original_skin, "itsabot", sizeof(m_apPlayers[MAX_CLIENTS-1]->original_skin));
+ 	m_apPlayers[MAX_CLIENTS-1]->original_color = 0;
++	m_pCompanions = CRoomCompanions::Open(this);
+ }
+ 
+@@ -2949,4 +2980,6 @@
+ void CGameContext::OnShutdown()
+ {
++	delete m_pCompanions;
++	m_pCompanions = 0;
+ 	DeleteTempfile();
+ 	Console()->ResetServerGameSettings();
+--- a/src/game/server/gamecontroller.cpp
++++ b/src/game/server/gamecontroller.cpp
+@@ -834,5 +834,5 @@
+ 
+ 	int aNumplayers[2] = {0,0};
+-	for(int i = 0; i < MAX_CLIENTS; i++)
++	for(int i = 0; i < Server()->MaxClients(); i++)
+ 	{
+ 		if(GameServer()->m_apPlayers[i] && i != NotThisID)
+--- a/src/game/server/entities/character.h
++++ b/src/game/server/entities/character.h
+@@ -256,4 +256,5 @@
+ 	void SetLastWeapon(int LastWeap) {m_LastWeapon = LastWeap; };
+ 	int GetActiveWeapon() { return m_Core.m_ActiveWeapon; };
++	int LastAttackTick() const { return m_AttackTick; }
+ 	void SetActiveWeapon(int ActiveWeap) {m_Core.m_ActiveWeapon = ActiveWeap; };
+ 	void SetLastAction(int LastAction) {m_LastAction = LastAction; };
+--- a/src/game/server/entities/character.cpp
++++ b/src/game/server/entities/character.cpp
+@@ -4,4 +4,5 @@
+ #include <engine/shared/config.h>
+ #include <game/server/gamecontext.h>
++#include <game/server/room_companions.h>
+ #include <game/server/gamemodes/WarioWare.h>
+ #include <game/mapitems.h>
+@@ -952,4 +953,7 @@
+ 	GameServer()->Console()->Print(IConsole::OUTPUT_LEVEL_DEBUG, "game", aBuf);
+ 
++	if(GameServer()->m_pCompanions)
++		GameServer()->m_pCompanions->Kill(Killer, m_pPlayer->GetCID(), Weapon);
++
+ 	// send the kill message
+ 	CNetMsg_Sv_KillMsg Msg;
+@@ -1082,5 +1086,7 @@
+ 	m_Core.m_Vel = Temp;
+ 
++	if(GameServer()->m_pCompanions && Weapon == WEAPON_HAMMER)
++		GameServer()->m_pCompanions->Hit(From, m_pPlayer->GetCID());
+ 	CGameControllerWarioWare* controller = ((CGameControllerWarioWare*)GameServer()->m_pController);
+ 	if (controller->isInGame() and controller->inMicroGame())
+ 	{
+--- a/src/game/server/gamemodes/WarioWare.cpp
++++ b/src/game/server/gamemodes/WarioWare.cpp
+@@ -10,4 +10,5 @@
+ #include <game/server/gamecontext.h>
+ #include "WarioWare.h"
++#include <game/server/room_companions.h>
+ #include "gamemode.h"
+ 
+@@ -112,4 +113,6 @@
+ void CGameControllerWarioWare::StartRound()
+ {
++	if(GameServer()->m_pCompanions)
++		GameServer()->m_pCompanions->ResetScores();
+ 	int online = 0;
+ 	for (int i=0; i<MAX_CLIENTS-1; i++)
+@@ -124,4 +127,6 @@
+ 	}
+ 
++	if(GameServer()->m_pCompanions && GameServer()->m_pCompanions->Empty())
++		online = 0;
+ 	m_state = (online < 2) ? WW_WAITING : WW_INGAME;
+ 	m_warioState = WW_JINGLING;
+@@ -178,5 +181,5 @@
+ 	// launch a player into the ceiling before anyone has pressed a key.
+ 	std::vector<vec2> Free;
+-	if (tele_id == 2 and m_microgame == 7 and not g_Config.m_SvRegister and
++	if (tele_id == 2 and m_microgame == 7 and (not g_Config.m_SvRegister or GameServer()->m_pCompanions) and
+ 		str_comp(g_Config.m_SvMap, "WarioWare") == 0)
+ 	{
+@@ -249,5 +252,6 @@
+ 			for (int i=0; i<MAX_CLIENTS-1; i++)
+ 			{
+-				if (not GameServer()->m_apPlayers[i] or GameServer()->m_apPlayers[i]->IsVoluntarySpectator()) continue;
++				CPlayer *pPlayer = GameServer()->m_apPlayers[i];
++				if (!pPlayer || !pPlayer->m_PlayedMicrogame || pPlayer->IsVoluntarySpectator()) continue;
+ 
+ 				GameServer()->SendBroadcast((g_Complete[i]) ? "You win!" : "You failed...", i);
+@@ -269,5 +273,6 @@
+ 				for (int i = 0; i < MAX_CLIENTS-1; i++)
+ 				{
+-					if (not GameServer()->m_apPlayers[i] or GameServer()->m_apPlayers[i]->IsVoluntarySpectator()) continue;
++					CPlayer *pPlayer = GameServer()->m_apPlayers[i];
++					if (!pPlayer || !pPlayer->m_PlayedMicrogame || pPlayer->IsVoluntarySpectator()) continue;
+ 					char one[48];
+ 					str_format(one, sizeof(one), "%s{\"cid\":%d,\"win\":%s}", first?"":",", i, g_Complete[i]?"true":"false");
+@@ -449,5 +454,10 @@
+ 	for (int i=0; i<MAX_CLIENTS-1; i++)
+ 	{
+-		if (not GameServer()->m_apPlayers[i] or GameServer()->m_apPlayers[i]->IsVoluntarySpectator()) continue;
++		CPlayer *pPlayer = GameServer()->m_apPlayers[i];
++		if (!pPlayer) continue;
++		// A late arrival waits for the next game. Some games mark even
++		// vacant ids as winners, so eligibility belongs to this player.
++		pPlayer->m_PlayedMicrogame = Server()->ClientIngame(i) && !pPlayer->IsVoluntarySpectator();
++		if (!pPlayer->m_PlayedMicrogame) continue;
+ 		g_Complete[i] = false;
+ 		++online;
+@@ -712,4 +722,9 @@
+ 	}
+ 
++	// Finish the active game through its normal End path when the last
++	// human leaves, before releasing seats referenced by the microgame.
++	if(GameServer()->m_pCompanions && GameServer()->m_pCompanions->Empty())
++		online = 0;
++
+ 	// globally (for everyone)
+ 	switch(m_state)
+@@ -727,5 +742,8 @@
+ 
+ 		case WW_INGAME:
+-			if (online < 2)
++			// A full party can shrink to one after every companion left.
++			// Finish this microgame first. BeforeTick can refill between
++			// games, or the normal minimum takes effect at that boundary.
++			if (online == 0 || (online == 1 && !(inMicroGame() && GameServer()->m_pCompanions)))
+ 			{
+ 				GameServer()->SendBroadcast("Waiting for players...", -1);
+--- a/src/game/server/player.cpp
++++ b/src/game/server/player.cpp
+@@ -29,4 +29,5 @@
+ 	m_KillMe = 0;
+ 	m_LockInfo = false;
++	m_PlayedMicrogame = false;
+ 	m_TimerToSpawn = -1.f;
+ 	m_SetTimerOnSpawn = false;
+@@ -413,5 +414,5 @@
+ 
+ 	// Magic number when we can hope that client has successfully identified itself
+-	if(m_NumInputs == 20)
++	if(m_NumInputs == 20 && !((CServer *)Server())->m_aCompanion[m_ClientID])
+ 	{
+ 		if(g_Config.m_SvClientSuggestion[0] != '\0' && m_ClientVersion <= VERSION_DDNET_OLD)
+--- a/src/game/server/player.h
++++ b/src/game/server/player.h
+@@ -188,4 +188,5 @@
+ 	bool m_Halloween;
+ 	bool m_FirstPacket;
++	bool m_PlayedMicrogame;
+ 	
+ 	// headbot
