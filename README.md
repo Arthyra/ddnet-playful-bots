@@ -32,7 +32,7 @@ The five bots rotate through the available seats. Each bot uses normal in-game i
 
 ## Room moderation
 
-The [local configuration](server/companions/local.cfg) enables idle and ad moderation even when all bots have left. Players receive a private warning after 20 playable seconds without movement and are kicked at 30. Moving the cursor alone does not reset the timer. Spectators and authenticated admins are exempt from idle checks.
+With the [local configuration](server/companions/local.cfg), the [idle and advertising rules](server/companions/moderation.md) stay in effect even after all bots have given up their seats. Players receive a private warning after 20 playable seconds without movement and are kicked at 30. Moving the cursor alone does not reset the timer. Spectators and authenticated admins are exempt from idle checks.
 
 A public or team message matching the known obfuscated ad pattern is suppressed and the sender is kicked. Neither kick bans the address. The optional `ww_blocked_clan` setting rejects one exact clan tag at entry or on profile change. The default empty string disables this filter. Different players can share a tag.
 

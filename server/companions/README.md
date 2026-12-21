@@ -44,6 +44,8 @@
 
 ### 挂机与广告
 
+[English](moderation.md) · **简体中文**
+
 汇总脚本从原生服务端的固定事件行统计 `moderation.promotionsBlocked`（拦下的推广消息）、`moderation.adKicks`（广告踢出）、`moderation.idleKicks`（挂机踢出）和 `moderation.clanRejections`（战队拦截）。输入需保留原生服务端行，只截取 `[companions]` 行会丢失这些事件。计数按连接和事件累计，同一个人重连会重新计算。
 
 在开服配置中给 `ww_blocked_clan` 设置一个战队标签，可在角色入场前拒绝该标签，进场后改成它也会被踢。默认空值表示关闭。匹配完整标签，忽略首尾空白和英文字母大小写。标签可以自行改动，也可以被其他玩家使用。此规则不封禁网络地址。
